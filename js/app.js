@@ -1,3 +1,4 @@
+
 /* SUNO — browser-based PDF listening library.
    Uses PDF.js and the browser's built-in SpeechSynthesis. */
 (() => {
@@ -21,6 +22,7 @@
       request.onerror = () => reject(request.error);
     });
   }
+
   function dbAction(mode, action, value) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, mode), store = tx.objectStore(STORE);
@@ -30,21 +32,48 @@
       req.onerror = () => reject(req.error);
     });
   }
+
   const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+
   const toast = (message) => {
     $("toast").textContent = message; $("toast").classList.add("show");
     clearTimeout(toast.timer); toast.timer = setTimeout(() => $("toast").classList.remove("show"), 2800);
   };
+
   const cleanName = (name) => name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ").trim() || "Untitled PDF";
 
+  // Start the visible interface and voice loading before opening IndexedDB.
+  // renderLibrary() must run before setupEvents(), because it creates the
+  // empty-upload button that setupEvents() attaches a listener to.
   async function init() {
-    try { db = await openDB(); books = await dbAction("readonly", "getAll"); }
-    catch (e) { toast("Local storage could not be opened. Try a modern browser."); }
-    renderLibrary(); setupEvents(); loadVoices();
-    if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = loadVoices;
+    renderLibrary();
+    setupEvents();
+    loadVoices();
+
+    if ("speechSynthesis" in window) {
+      speechSynthesis.onvoiceschanged = loadVoices;
+      setTimeout(loadVoices, 250);
+      setTimeout(loadVoices, 1000);
+      setTimeout(loadVoices, 2000);
+    }
+
+    try {
+      db = await openDB();
+      books = await dbAction("readonly", "getAll");
+      renderLibrary();
+    } catch (e) {
+      console.error("SUNO database error:", e);
+      books = [];
+      toast("Local storage could not be opened. Try a modern browser.");
+      renderLibrary();
+    }
   }
+
   function setupEvents() {
-    ["upload-trigger","welcome-upload","empty-upload"].forEach(id => $(id).addEventListener("click", () => $("pdf-input").click()));
+    ["upload-trigger","welcome-upload","empty-upload"].forEach(id => {
+      const element = $(id);
+      if (element) element.addEventListener("click", () => $("pdf-input").click());
+    });
     $("pdf-input").addEventListener("change", handleFiles);
     $("back-library").addEventListener("click", closeReader);
     $("prev-page").addEventListener("click", () => renderPage(Math.max(1, currentPage-1)));
@@ -63,6 +92,7 @@
     document.querySelectorAll(".nav-item").forEach(btn => btn.addEventListener("click", () => switchView(btn.dataset.view)));
     window.addEventListener("beforeunload", saveProgress);
   }
+
   async function handleFiles(event) {
     const files = [...event.target.files]; $("pdf-input").value = "";
     for (const file of files) {
@@ -78,6 +108,7 @@
     renderLibrary();
     if (books.length && !currentBook && files.length === 1) openBook(books[0].id);
   }
+
   function renderLibrary() {
     const grid = $("book-grid"); grid.innerHTML = "";
     const visible = activeView === "recent" ? [...books].sort((a,b)=>(b.lastOpened||0)-(a.lastOpened||0)).filter(b=>b.lastOpened) :
@@ -104,10 +135,12 @@
       meta.append(h,p,progress); card.append(cover,meta); card.addEventListener("click",()=>openBook(book.id)); grid.append(card);
     });
   }
+
   function switchView(view) {
     activeView=view; document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.view===view));
     $("reader").classList.add("hidden"); $("book-grid").classList.remove("hidden"); $("library-heading").classList.remove("hidden"); renderLibrary();
   }
+
   async function openBook(id) {
     const book=books.find(b=>b.id===id); if(!book)return;
     stopPlayback(); currentBook=book; currentPage=book.page||1; book.lastOpened=Date.now();
@@ -127,6 +160,7 @@
       toast("Couldn't read this PDF. It may be password-protected or damaged.");
     }
   }
+
   async function extractText(book) {
     $("player-message").textContent="Reading the PDF text…";
     const extracted=[];
@@ -138,6 +172,7 @@
     $("player-message").textContent="PDF text is ready. Press play to listen.";
     await dbAction("readwrite","put",book);
   }
+
   async function renderPage(number) {
     if(!pdfDoc)return; currentPage=number;
     const page=await pdfDoc.getPage(number), viewport=page.getViewport({scale:1.35});
@@ -150,27 +185,58 @@
     buildChunksForPage(); updateTranscript(); updateProgress();
     if(currentBook){currentBook.page=number;currentBook.progress=Math.round((number/pdfDoc.numPages)*100);dbAction("readwrite","put",currentBook);}
   }
+
   function buildChunksForPage() {
     const text=pageTexts[currentPage-1]||"";
-    // Keep speech chunks short enough to avoid browser speech-engine limits.
     chunks=(text.match(/[^.!?]+[.!?]+|[^.!?]+$/g)||[]).map(s=>s.trim()).filter(Boolean);
     currentChunk=0;
   }
+
   function updateTranscript() {
     const text=pageTexts[currentPage-1]||"No selectable text was found on this page. This may be a scanned PDF. Use OCR to read it.";
     $("transcript").textContent=text;
     $("player-message").textContent=text.startsWith("No selectable")?"This page may need OCR.":"Choose play to listen to this page.";
   }
+
   function loadVoices() {
-    if(!("speechSynthesis" in window)) { $("voice-select").innerHTML="<option>Speech not supported</option>"; return; }
-    voices=speechSynthesis.getVoices();
-    const select=$("voice-select"); const previous=select.value;
-    select.innerHTML="";
-    if(!voices.length){select.innerHTML="<option value=''>Default browser voice</option>";return;}
-    voices.forEach((voice,i)=>{const opt=document.createElement("option");opt.value=String(i);opt.textContent=`${voice.name} (${voice.lang})`;select.append(opt);});
-    const preferred=voices.findIndex(v=>/^en/i.test(v.lang));
-    select.value=previous && voices[Number(previous)] ? previous : String(Math.max(0,preferred));
+    const select = $("voice-select");
+    if (!select) {
+      console.error("SUNO: voice-select element was not found in index.html.");
+      return;
+    }
+    if (!("speechSynthesis" in window)) {
+      voices = [];
+      select.innerHTML = "<option value=''>Speech not supported in this browser</option>";
+      return;
+    }
+
+    const available = speechSynthesis.getVoices();
+    if (available && available.length) {
+      const previousName = select.selectedOptions?.[0]?.dataset?.voiceName || "";
+      voices = available;
+      select.innerHTML = "";
+      voices.forEach((voice, index) => {
+        const option = document.createElement("option");
+        option.value = String(index);
+        option.textContent = `${voice.name} (${voice.lang})`;
+        option.dataset.voiceName = voice.name;
+        select.appendChild(option);
+      });
+
+      let preferred = voices.findIndex(v => /^en/i.test(v.lang));
+      if (previousName) {
+        const previousIndex = voices.findIndex(v => v.name === previousName);
+        if (previousIndex >= 0) preferred = previousIndex;
+      }
+      select.value = String(Math.max(0, preferred));
+      select.disabled = false;
+    } else {
+      voices = [];
+      select.innerHTML = "<option value=''>Loading browser voices…</option>";
+      select.disabled = true;
+    }
   }
+
   function togglePlayback() {
     if(!currentBook){toast("Open a book first.");return;}
     if(!("speechSynthesis" in window)){toast("This browser does not support text-to-speech.");return;}
@@ -178,6 +244,7 @@
     if(speechSynthesis.paused){speechSynthesis.resume();isPlaying=true;$("play-pause").textContent="Ⅱ";return;}
     startSpeech();
   }
+
   function startSpeech() {
     if(!currentBook)return;
     if(!chunks.length){toast("No selectable text on this page. Try OCR for scanned PDFs.");return;}
@@ -200,27 +267,33 @@
     };
     speakNext();
   }
+
   function updateSpeechProgress() {
     const percent=chunks.length?Math.round(currentChunk/chunks.length*100):0;
     $("progress-fill").style.width=`${percent}%`; $("progress-label").textContent=`${percent}% of this page`;
     const transcript=$("transcript"); transcript.scrollTop=transcript.scrollHeight*(percent/100);
   }
+
   function stopPlayback() {
     speechGeneration++; if("speechSynthesis" in window)speechSynthesis.cancel();
     isPlaying=false;$("play-pause").textContent="▶";$("reader-status").textContent="READY TO LISTEN";
   }
+
   function moveChunk(direction) {
     if(!chunks.length)return;
     currentChunk=Math.max(0,Math.min(chunks.length-1,currentChunk+direction));
     startSpeech();
   }
+
   function updateProgress() {
     $("progress-fill").style.width="0%"; $("progress-label").textContent=`${currentBook?.progress||0}% complete`;
   }
+
   function setSleepTimer() {
     clearTimeout(sleepTimer); const minutes=Number($("sleep-select").value);
     if(minutes){sleepTimer=setTimeout(()=>{stopPlayback();$("sleep-select").value="0";toast("Sleep timer finished. Good night.");},minutes*60000);toast(`Sleep timer set for ${minutes} minutes.`);}
   }
+
   async function addBookmark() {
     if(!currentBook)return;
     currentBook.bookmarks=currentBook.bookmarks||[];
@@ -228,15 +301,18 @@
     await dbAction("readwrite","put",currentBook);toast(`Page ${currentPage} bookmarked.`);
     $("add-bookmark").textContent="★ Saved";
   }
+
   function searchText() {
     const query=$("find-text").value.trim(); if(!query||!currentBook)return;
     const found=pageTexts.findIndex(t=>t.toLowerCase().includes(query.toLowerCase()));
     if(found<0){toast("No match found in this book.");return;}
     renderPage(found+1).then(()=>{const text=pageTexts[found];const i=text.toLowerCase().indexOf(query.toLowerCase());$("transcript").textContent=text;});
   }
+
   function saveProgress() {
     if(currentBook && db){currentBook.page=currentPage;dbAction("readwrite","put",currentBook);}
   }
+
   function closeReader() {
     stopPlayback(); $("reader").classList.add("hidden"); $("book-grid").classList.remove("hidden");
     $("welcome-card").classList.toggle("hidden",activeView!=="library"); $("library-heading").classList.remove("hidden");
@@ -255,7 +331,7 @@
     if(recognised){pageTexts[currentPage-1]=recognised;currentBook.pageTexts=pageTexts;await dbAction("readwrite","put",currentBook);updateTranscript();buildChunksForPage();toast("OCR complete for this page.");}
     else toast("Couldn't recognise text on this page.");
   }
-  // Expose a small helper in the UI console for optional OCR use in this first release.
+
   window.sunoOCRCurrentPage=runOCRForCurrentPage;
   init();
 })();
